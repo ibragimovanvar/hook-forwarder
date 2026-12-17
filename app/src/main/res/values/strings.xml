@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">HookForwarder</string>
+    <string name="notification_listener_label">HookForwarder Listener</string>
+</resources>
