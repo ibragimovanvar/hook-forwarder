@@ -231,7 +231,7 @@ private fun MainAppScaffold(
             onWebhookUrlChange = viewModel::onWebhookUrlChanged,
             onWebhookSecretChange = viewModel::onWebhookSecretChanged,
             onGenerateSecret = viewModel::generateRandomSecret,
-            onSaveConfig = { viewModel.saveWebhookConfig() },
+            onSaveConfig = viewModel::saveWebhookConfig,
             onSendTestWebhook = viewModel::sendTestWebhook,
             onBiometricToggle = viewModel::setBiometricLockEnabled,
             onOpenNotificationListenerSettings = onOpenNotificationSettings,

@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,8 +29,9 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -39,6 +41,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,12 +51,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +69,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.hookforwarder.app.data.store.SecureConfigStore
 import com.hookforwarder.app.ui.MainUiState
 import com.hookforwarder.app.ui.TestWebhookState
 
@@ -71,7 +80,7 @@ fun DashboardScreen(
   onWebhookUrlChange: (String) -> Unit,
   onWebhookSecretChange: (String) -> Unit,
   onGenerateSecret: () -> Unit,
-  onSaveConfig: () -> Unit,
+  onSaveConfig: () -> Boolean,
   onSendTestWebhook: () -> Unit,
   onBiometricToggle: (Boolean) -> Unit,
   onOpenNotificationListenerSettings: () -> Unit,
@@ -81,6 +90,17 @@ fun DashboardScreen(
 ) {
   val context = LocalContext.current
   var secretVisible by rememberSaveable { mutableStateOf(false) }
+  val urlFocusRequester = remember { FocusRequester() }
+
+  LaunchedEffect(state.testWebhookState) {
+    val result = state.testWebhookState as? TestWebhookState.Result ?: return@LaunchedEffect
+    onShowSnackbar(result.message)
+  }
+
+  val hasValidUrl = SecureConfigStore.isValidHttpsUrl(state.webhookUrl)
+  val hasSecret = state.webhookSecret.isNotBlank()
+  val hasNotificationAccess = state.permissions.notificationListenerGranted
+  val hasSmsAccess = state.permissions.smsGranted
 
   LazyColumn(
     modifier = Modifier.fillMaxSize(),
@@ -88,11 +108,25 @@ fun DashboardScreen(
     verticalArrangement = Arrangement.spacedBy(16.dp),
   ) {
     item {
-      MasterStatusCard(
-        enabled = state.forwardingEnabled,
+      SetupAndProtectionStatusCard(
+        forwardingEnabled = state.forwardingEnabled,
+        hasValidUrl = hasValidUrl,
+        hasSecret = hasSecret,
+        hasNotificationAccess = hasNotificationAccess,
+        hasSmsAccess = hasSmsAccess,
         appCount = state.allowedApps.size,
         smsCount = state.allowedSmsSenders.size,
-        onToggle = onForwardingToggle,
+        onToggleForwarding = { enabled ->
+          onForwardingToggle(enabled)
+          onShowSnackbar(if (enabled) "Forwarding enabled" else "Forwarding paused")
+        },
+        onFocusWebhookUrl = { urlFocusRequester.requestFocus() },
+        onGenerateSecret = {
+          onGenerateSecret()
+          onShowSnackbar("Generated & saved new 256-bit secret")
+        },
+        onOpenNotificationListenerSettings = onOpenNotificationListenerSettings,
+        onRequestSmsPermissions = onRequestSmsPermissions,
       )
     }
 
@@ -104,17 +138,27 @@ fun DashboardScreen(
         secretVisible = secretVisible,
         configStatusMessage = state.configStatusMessage,
         testWebhookState = state.testWebhookState,
+        urlFocusRequester = urlFocusRequester,
         onToggleSecretVisibility = { secretVisible = !secretVisible },
         onUrlChange = onWebhookUrlChange,
         onSecretChange = onWebhookSecretChange,
-        onGenerateSecret = onGenerateSecret,
+        onGenerateSecret = {
+          onGenerateSecret()
+          onShowSnackbar("Generated & saved new 256-bit secret")
+        },
         onCopySecret = {
           if (state.webhookSecret.isNotBlank()) {
             copySensitiveToClipboard(context, state.webhookSecret)
             onShowSnackbar("Secret copied to clipboard")
           }
         },
-        onSaveConfig = onSaveConfig,
+        onSaveConfig = {
+          if (onSaveConfig()) {
+            onShowSnackbar("Encrypted webhook configuration saved")
+          } else {
+            onShowSnackbar("Check HTTPS URL and secret before saving")
+          }
+        },
         onSendTestWebhook = onSendTestWebhook,
       )
     }
@@ -123,7 +167,10 @@ fun DashboardScreen(
       SecuritySettingsCard(
         biometricEnabled = state.biometricLockEnabled,
         biometricAvailable = state.biometricAvailable,
-        onBiometricToggle = onBiometricToggle,
+        onBiometricToggle = { enabled ->
+          onBiometricToggle(enabled)
+          onShowSnackbar(if (enabled) "App Lock enabled" else "App Lock disabled")
+        },
       )
     }
 
@@ -171,42 +218,149 @@ fun DashboardScreen(
   }
 }
 
+private data class MissingSetupItem(
+  val label: String,
+  val actionLabel: String,
+  val onAction: () -> Unit,
+)
+
 @Composable
-private fun MasterStatusCard(
-  enabled: Boolean,
+private fun SetupAndProtectionStatusCard(
+  forwardingEnabled: Boolean,
+  hasValidUrl: Boolean,
+  hasSecret: Boolean,
+  hasNotificationAccess: Boolean,
+  hasSmsAccess: Boolean,
   appCount: Int,
   smsCount: Int,
-  onToggle: (Boolean) -> Unit,
+  onToggleForwarding: (Boolean) -> Unit,
+  onFocusWebhookUrl: () -> Unit,
+  onGenerateSecret: () -> Unit,
+  onOpenNotificationListenerSettings: () -> Unit,
+  onRequestSmsPermissions: () -> Unit,
 ) {
-  val containerColor =
-    if (enabled) MaterialTheme.colorScheme.primaryContainer
-    else MaterialTheme.colorScheme.surfaceVariant
-  val contentColor =
-    if (enabled) MaterialTheme.colorScheme.onPrimaryContainer
-    else MaterialTheme.colorScheme.onSurfaceVariant
+  val isDark = isSystemInDarkTheme()
+
+  val missingItems = buildList {
+    if (!hasValidUrl) {
+      add(MissingSetupItem("Webhook HTTPS URL missing", "Enter URL", onFocusWebhookUrl))
+    }
+    if (!hasSecret) {
+      add(MissingSetupItem("Webhook Secret missing", "Generate", onGenerateSecret))
+    }
+    if (!hasNotificationAccess) {
+      add(MissingSetupItem("Notification Access not granted", "Enable", onOpenNotificationListenerSettings))
+    }
+    if (!hasSmsAccess) {
+      add(MissingSetupItem("SMS Permission not granted", "Allow", onRequestSmsPermissions))
+    }
+  }
+
+  val isActiveAndProtecting = forwardingEnabled && missingItems.isEmpty()
+
+  val containerColor: Color
+  val contentColor: Color
+  val accentColor: Color
+  val statusIcon: ImageVector
+  val statusTitle: String
+  val statusSubtitle: String
+
+  when {
+    !forwardingEnabled -> {
+      containerColor = MaterialTheme.colorScheme.surfaceVariant
+      contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+      accentColor = MaterialTheme.colorScheme.onSurfaceVariant
+      statusIcon = Icons.Default.PauseCircle
+      statusTitle = "Forwarding Paused"
+      statusSubtitle = "Master switch is off. $appCount app(s) • $smsCount SMS sender(s) configured."
+    }
+    isActiveAndProtecting -> {
+      containerColor = if (isDark) Color(0xFF0E2F23) else Color(0xFFD9F7E6)
+      contentColor = if (isDark) Color(0xFFD1FAE5) else Color(0xFF064E3B)
+      accentColor = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+      statusIcon = Icons.Default.Shield
+      statusTitle = "Active & Protecting"
+      statusSubtitle = "Signed HTTPS forwarding ready • $appCount app(s) • $smsCount SMS sender(s)"
+    }
+    else -> {
+      containerColor = if (isDark) Color(0xFF332307) else Color(0xFFFEF3C7)
+      contentColor = if (isDark) Color(0xFFFDE68A) else Color(0xFF78350F)
+      accentColor = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+      statusIcon = Icons.Default.Warning
+      statusTitle = "Setup Needed"
+      statusSubtitle = "Complete ${missingItems.size} remaining step(s) to start forwarding."
+    }
+  }
 
   Card(
     colors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor),
     modifier = Modifier.fillMaxWidth(),
   ) {
-    Row(
+    Column(
       modifier = Modifier.fillMaxWidth().padding(16.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-        Text(
-          text = if (enabled) "Forwarding Active" else "Forwarding Paused",
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.Bold,
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-          text = "$appCount app(s) • $smsCount SMS sender(s) active",
-          style = MaterialTheme.typography.bodySmall,
-        )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          modifier = Modifier.weight(1f).padding(end = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = statusIcon,
+            contentDescription = null,
+            tint = accentColor,
+            modifier = Modifier.size(28.dp),
+          )
+          Spacer(modifier = Modifier.width(12.dp))
+          Column {
+            Text(
+              text = statusTitle,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+              text = statusSubtitle,
+              style = MaterialTheme.typography.bodySmall,
+            )
+          }
+        }
+        Switch(checked = forwardingEnabled, onCheckedChange = onToggleForwarding)
       }
-      Switch(checked = enabled, onCheckedChange = onToggle)
+
+      if (forwardingEnabled && missingItems.isNotEmpty()) {
+        HorizontalDivider(color = contentColor.copy(alpha = 0.16f))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          missingItems.forEach { item ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = "• ${item.label}",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+              )
+              FilledTonalButton(
+                onClick = item.onAction,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.height(32.dp),
+              ) {
+                Text(
+                  text = item.actionLabel,
+                  style = MaterialTheme.typography.labelMedium,
+                )
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -219,6 +373,7 @@ private fun WebhookConfigCard(
   secretVisible: Boolean,
   configStatusMessage: String?,
   testWebhookState: TestWebhookState,
+  urlFocusRequester: FocusRequester,
   onToggleSecretVisibility: () -> Unit,
   onUrlChange: (String) -> Unit,
   onSecretChange: (String) -> Unit,
@@ -247,7 +402,7 @@ private fun WebhookConfigCard(
         supportingText = urlError?.let { msg -> { Text(msg) } },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().focusRequester(urlFocusRequester),
       )
 
       OutlinedTextField(
